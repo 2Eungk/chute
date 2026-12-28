@@ -41,6 +41,8 @@ export interface Deps {
   env: Record<string, string | undefined>;
   exec: Exec;
   fetch: Fetch;
+  // 원격 모드: wrangler 로그인 없이 주소(CHUTE_URL)와 서비스 토큰만으로 배포·Access·CLI만 점검한다(VM 검증용).
+  remoteOnly?: boolean;
 }
 
 const HTTP_TIMEOUT_MS = 10_000;
@@ -119,19 +121,20 @@ export async function guard(id: string, run: () => Check | Check[] | Promise<Che
   }
 }
 
-export async function runDoctor({ cwd, env, exec, fetch }: Deps): Promise<Check[]> {
+export async function runDoctor({ cwd, env, exec, fetch, remoteOnly }: Deps): Promise<Check[]> {
   const out: Check[] = [];
   const run = async (id: string, fn: () => Check | Check[] | Promise<Check | Check[]>) => {
     out.push(...(await guard(id, fn)));
   };
   const skipRemote = (reason: string) => [check('migrations.remote', 'skip', reason), check('secrets', 'skip', reason)];
 
-  // 설정 파일
+  // 설정 파일 (원격 모드에서는 건너뜀)
   const configPath = join(cwd, 'wrangler.jsonc');
   let config: Config | null = null;
   let stripped = '';
   let placeholders: string[] = [];
-  if (!existsSync(configPath)) {
+  if (remoteOnly) { /* 주소와 서비스 토큰만으로 점검 */ }
+  else if (!existsSync(configPath)) {
     out.push(check('config.file', 'fail', 'wrangler.jsonc가 없음', 'cp wrangler.example.jsonc wrangler.jsonc 뒤 <...> 자리를 채운다 (docs/SETUP.md 1단계).'));
   } else {
     await run('config.file', () => {
@@ -159,7 +162,8 @@ export async function runDoctor({ cwd, env, exec, fetch }: Deps): Promise<Check[
     return [];
   });
   const dbName: string | null = db;
-  if (!parsed || !dbName) out.push(...skipRemote('유효한 wrangler.jsonc와 D1 바인딩이 있어야 점검할 수 있음'));
+  if (remoteOnly) out.push(...skipRemote('원격 모드: 마이그레이션·비밀값 목록은 wrangler 로그인이 필요해 건너뜀'));
+  else if (!parsed || !dbName) out.push(...skipRemote('유효한 wrangler.jsonc와 D1 바인딩이 있어야 점검할 수 있음'));
   else if (placeholders.length) out.push(...skipRemote('자리표시가 남아 있어 건너뜀'));
   else {
     let loggedIn = false;
@@ -243,7 +247,8 @@ export function formatReport(checks: Check[]): string {
 export const exitCode = (checks: Check[]) => (checks.some((c) => c.status === 'fail') ? 1 : 0);
 
 if (import.meta.main) {
-  const checks = await runDoctor({ cwd: process.cwd(), env: process.env, exec: wranglerExec(process.cwd()), fetch: (r) => fetch(r) });
+  const remoteOnly = process.argv.includes('--remote') || process.env.CHUTE_DOCTOR_REMOTE === '1';
+  const checks = await runDoctor({ cwd: process.cwd(), env: process.env, exec: wranglerExec(process.cwd()), fetch: (r) => fetch(r), remoteOnly });
   console.log(formatReport(checks));
   process.exitCode = exitCode(checks);
 }
