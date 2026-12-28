@@ -1,5 +1,6 @@
 /// <reference types="node" />
 import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 export function buildCliRequest(argv: string[], env: NodeJS.ProcessEnv) {
   const [command, arg, ...rest] = argv;
   const base = env.CHUTE_URL;
@@ -51,8 +52,37 @@ export function buildCliRequest(argv: string[], env: NodeJS.ProcessEnv) {
   });
 }
 
+// --token-out <파일>: 응답의 token을 stdout에 찍지 않고 권한 600 파일로만 넘긴다(VM 로그에 남기지 않기).
+export function splitTokenOut(argv: string[]): { argv: string[]; tokenOut: string | null } {
+  const out: string[] = [];
+  let tokenOut: string | null = null;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--token-out') { tokenOut = argv[++i] ?? null; if (!tokenOut) throw new Error('--token-out <파일>'); }
+    else if (argv[i].startsWith('--token-out=')) tokenOut = argv[i].slice('--token-out='.length);
+    else out.push(argv[i]);
+  }
+  return { argv: out, tokenOut };
+}
+
+export function redactToken(text: string): { stdout: string; token: string | null } {
+  try {
+    const json = JSON.parse(text) as Record<string, unknown>;
+    if (typeof json.token === 'string') {
+      const { token, ...rest } = json;
+      return { stdout: JSON.stringify({ ...rest, token: '<파일로 전달됨>' }), token };
+    }
+  } catch { /* JSON이 아니면 그대로 */ }
+  return { stdout: text, token: null };
+}
+
 if (import.meta.main) {
-  const response = await fetch(buildCliRequest(process.argv.slice(2), process.env));
-  console.log(await response.text());
+  const { argv, tokenOut } = splitTokenOut(process.argv.slice(2));
+  const response = await fetch(buildCliRequest(argv, process.env));
+  const text = await response.text();
+  if (tokenOut) {
+    const { stdout, token } = redactToken(text);
+    if (token) writeFileSync(tokenOut, token + '\n', { mode: 0o600 });
+    console.log(stdout);
+  } else console.log(text);
   process.exitCode = response.ok ? 0 : 1;
 }
